@@ -6,6 +6,14 @@ import '../main.dart';
 import '../theme/app_theme.dart';
 import '../utils/qatar_time.dart';
 
+/// Quantity / COD / collected amounts go into Excel as real numbers (not text).
+xl.CellValue _numCell(dynamic v) {
+  final n = v == null ? null : num.tryParse(v.toString().replaceAll(',', '').trim());
+  if (n == null) return xl.TextCellValue('');
+  if (n == n.roundToDouble()) return xl.IntCellValue(n.toInt());
+  return xl.DoubleCellValue(n.toDouble());
+}
+
 class ExportDialog extends StatefulWidget {
   final Map<String, bool> columnVisibility;
   const ExportDialog({super.key, required this.columnVisibility});
@@ -143,10 +151,10 @@ class _ExportDialogState extends State<ExportDialog> {
               row.add(xl.TextCellValue(order['driver']?['full_name'] ?? 'Unassigned'));
               break;
             case 'quantity':
-              row.add(xl.TextCellValue('${order['quantity'] ?? ''}'));
+              row.add(_numCell(order['quantity']));
               break;
             case 'cod':
-              row.add(xl.TextCellValue('${order['cod_amount'] ?? ''}'));
+              row.add(_numCell(order['cod_amount']));
               break;
             case 'consignee':
               row.add(xl.TextCellValue(order['consignee_name'] ?? ''));
@@ -167,7 +175,7 @@ class _ExportDialogState extends State<ExportDialog> {
               row.add(xl.TextCellValue(_fmtDateTime(order['delivered_at'])));
               break;
             case 'collected':
-              row.add(xl.TextCellValue(order['collected_amount'] != null ? '${order['collected_amount']}' : ''));
+              row.add(_numCell(order['collected_amount']));
               break;
             case 'failure_reason':
               row.add(xl.TextCellValue(order['failure_reason'] ?? ''));

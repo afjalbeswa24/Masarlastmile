@@ -37,8 +37,7 @@ class _AuditTrailDialogState extends State<AuditTrailDialog> {
   // status-change row next to them, so we hide them here to reduce noise.
   static const _hiddenFields = {
     'picked_up_at', 'sorted_at', 'out_for_delivery_at', 'delivered_at',
-    'collection_assigned_at', 'assigned_at', 'delivery_date',
-    'delivery_window_start', 'delivery_window_end', 'created_at',
+    'collection_assigned_at', 'assigned_at', 'created_at',
     'delivery_sequence', 'proof_photo_url', 'proof_photo_url_2',
     'dropoff_lat', 'dropoff_lng', 'delivered_lat', 'delivered_lng',
   };

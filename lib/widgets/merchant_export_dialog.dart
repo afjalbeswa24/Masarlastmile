@@ -5,6 +5,14 @@ import 'package:file_saver/file_saver.dart';
 import '../main.dart';
 import '../theme/app_theme.dart';
 
+/// Quantity / COD / collected amounts go into Excel as real numbers (not text).
+xl.CellValue _numCell(dynamic v) {
+  final n = v == null ? null : num.tryParse(v.toString().replaceAll(',', '').trim());
+  if (n == null) return xl.TextCellValue('');
+  if (n == n.roundToDouble()) return xl.IntCellValue(n.toInt());
+  return xl.DoubleCellValue(n.toDouble());
+}
+
 class MerchantExportDialog extends StatefulWidget {
   const MerchantExportDialog({super.key});
 
@@ -51,8 +59,8 @@ class _MerchantExportDialogState extends State<MerchantExportDialog> {
           xl.TextCellValue(o['phone'] ?? ''),
           xl.TextCellValue(o['full_address'] ?? ''),
           xl.TextCellValue(o['city'] ?? ''),
-          xl.TextCellValue('${o['quantity'] ?? ''}'),
-          xl.TextCellValue('${o['cod_amount'] ?? ''}'),
+          _numCell(o['quantity']),
+          _numCell(o['cod_amount']),
           xl.TextCellValue(o['delivery_date'] ?? ''),
           xl.TextCellValue(o['notes'] ?? ''),
         ]);
