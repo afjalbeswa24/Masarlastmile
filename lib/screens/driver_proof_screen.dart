@@ -35,6 +35,39 @@ class _DriverProofScreenState extends State<DriverProofScreen> {
   bool _showCodStep = false;
   final _collectedAmountController = TextEditingController();
 
+  // WMS orders: items of the delivery (pcs) – the driver can mark some as not delivered
+  late final List<Map<String, dynamic>> _items = widget.order['wms_items'] is List
+      ? [for (final e in widget.order['wms_items'] as List) if (e is Map) Map<String, dynamic>.from(e)]
+      : <Map<String, dynamic>>[];
+  bool _partial = false;
+  late final List<TextEditingController> _deliveredCtl = [for (final i in _items) TextEditingController(text: _fmtQty(i['pcs']))];
+  final _partialNoteController = TextEditingController();
+
+  static String _fmtQty(dynamic v) {
+    final n = v is num ? v : (num.tryParse('$v') ?? 0);
+    return n == n.roundToDouble() ? n.toInt().toString() : n.toString();
+  }
+
+  num _pcsOf(int k) {
+    final v = _items[k]['pcs'];
+    return v is num ? v : (num.tryParse('$v') ?? 0);
+  }
+
+  /// delivered pcs per item, or null (+ message) when a number is wrong
+  List<num>? _deliveredQty() {
+    final out = <num>[];
+    for (var k = 0; k < _items.length; k++) {
+      final x = num.tryParse(_deliveredCtl[k].text.trim().replaceAll(',', '.'));
+      if (x == null || x < 0 || x > _pcsOf(k)) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text('Delivered qty of ${_items[k]['name'] ?? 'item ${k + 1}'} must be 0 – ${_fmtQty(_pcsOf(k))}')));
+        return null;
+      }
+      out.add(x);
+    }
+    return out;
+  }
+
   double get _codAmount => (widget.order['cod_amount'] ?? 0).toDouble();
 
   Future<void> _takePhoto({bool isSecond = false}) async {
@@ -149,6 +182,7 @@ class _DriverProofScreenState extends State<DriverProofScreen> {
   }
 
   Future<void> _proceedToConfirmOrCod() async {
+    if (widget.isComplete && _partial && _deliveredQty() == null) return;
     if (widget.isComplete && _codAmount > 0 && !_showCodStep) {
       if (_photoPath == null) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -184,6 +218,12 @@ class _DriverProofScreenState extends State<DriverProofScreen> {
       return;
     }
 
+    List<num>? delivered;
+    if (widget.isComplete && _partial) {
+      delivered = _deliveredQty();
+      if (delivered == null) return;
+    }
+
     setState(() => _submitting = true);
     try {
       String? photoUrl;
@@ -199,6 +239,16 @@ class _DriverProofScreenState extends State<DriverProofScreen> {
 
       if (widget.isComplete) {
         updates['delivered_at'] = QatarTime.nowUtcIso();
+        if (_items.isNotEmpty) {
+          // partly delivered = at least one item with fewer pcs than sent
+          final partial = delivered != null && [for (var k = 0; k < _items.length; k++) delivered[k] < _pcsOf(k)].any((x) => x);
+          updates['partial_delivery'] = partial;
+          updates['items_delivered'] =
+              partial ? [for (var k = 0; k < _items.length; k++) {..._items[k], 'delivered': delivered![k]}] : null;
+          if (partial && _partialNoteController.text.trim().isNotEmpty) {
+            updates['driver_comment'] = _partialNoteController.text.trim();
+          }
+        }
         if (_codAmount > 0) {
           updates['collected_amount'] = double.tryParse(_collectedAmountController.text) ?? _codAmount;
         }
@@ -261,6 +311,69 @@ class _DriverProofScreenState extends State<DriverProofScreen> {
     );
   }
 
+  Widget _buildItems() {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border.all(color: _partial ? AppColors.statusAssigned : AppColors.border),
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text('Items (${_items.length})', style: const TextStyle(fontWeight: FontWeight.w600)),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Some items were NOT delivered'),
+            subtitle: const Text('Type what the customer kept – the rest goes back to the warehouse',
+                style: TextStyle(fontSize: 12)),
+            value: _partial,
+            onChanged: (v) => setState(() => _partial = v),
+          ),
+          for (var k = 0; k < _items.length; k++)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      '${_items[k]['name'] ?? _items[k]['sku'] ?? ''}${_partial ? '' : '  × ${_fmtQty(_pcsOf(k))}'}',
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  ),
+                  if (_partial) ...[
+                    SizedBox(
+                      width: 70,
+                      child: TextField(
+                        controller: _deliveredCtl[k],
+                        keyboardType: const TextInputType.numberWithOptions(decimal: true),
+                        textAlign: TextAlign.center,
+                        decoration: const InputDecoration(isDense: true, border: OutlineInputBorder()),
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Text('of ${_fmtQty(_pcsOf(k))}', style: const TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+                  ],
+                ],
+              ),
+            ),
+          if (_partial) ...[
+            const SizedBox(height: 8),
+            TextField(
+              controller: _partialNoteController,
+              decoration: InputDecoration(
+                hintText: 'Why? e.g. 2 cartons refused – damaged',
+                isDense: true,
+                border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildCodStep() {
     return Column(
       children: [
@@ -269,6 +382,12 @@ class _DriverProofScreenState extends State<DriverProofScreen> {
         const Text('Confirm Collected Amount', style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
         Text('Expected COD: ${_codAmount.toStringAsFixed(2)}', style: const TextStyle(color: AppColors.textSecondary)),
+        if (_partial)
+          const Padding(
+            padding: EdgeInsets.only(top: 6),
+            child: Text('Partly delivered – collect only for the items the customer kept.',
+                textAlign: TextAlign.center, style: TextStyle(color: AppColors.statusAssigned, fontWeight: FontWeight.w600)),
+          ),
         const SizedBox(height: 20),
         TextField(
           controller: _collectedAmountController,
@@ -397,6 +516,7 @@ class _DriverProofScreenState extends State<DriverProofScreen> {
                               _photoBox(path: _photoPath, onTap: () => _choosePhotoSource(), label: 'Photo 1 (required)'),
                               const SizedBox(height: 12),
                               _photoBox(path: _photoPath2, onTap: () => _choosePhotoSource(isSecond: true), label: 'Photo 2 (optional)'),
+                              if (_items.isNotEmpty) ...[const SizedBox(height: 16), _buildItems()],
                             ],
                           )
                         : _buildFailForm(),
@@ -420,4 +540,4 @@ class _DriverProofScreenState extends State<DriverProofScreen> {
       ),
     );
   }
-}
+}
