@@ -244,7 +244,7 @@ class _DriverProofScreenState extends State<DriverProofScreen> {
           final partial = delivered != null && [for (var k = 0; k < _items.length; k++) delivered[k] < _pcsOf(k)].any((x) => x);
           updates['partial_delivery'] = partial;
           updates['items_delivered'] =
-              partial ? [for (var k = 0; k < _items.length; k++) {..._items[k], 'delivered': delivered![k]}] : null;
+              partial ? [for (var k = 0; k < _items.length; k++) {..._items[k], 'delivered': delivered[k]}] : null;
           if (partial && _partialNoteController.text.trim().isNotEmpty) {
             updates['driver_comment'] = _partialNoteController.text.trim();
           }
@@ -540,4 +540,4 @@ class _DriverProofScreenState extends State<DriverProofScreen> {
       ),
     );
   }
-}
+}
