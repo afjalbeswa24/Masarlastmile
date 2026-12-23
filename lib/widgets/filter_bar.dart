@@ -57,7 +57,7 @@ class _FilterBarState extends State<FilterBar> {
   List<Map<String, dynamic>> _merchants = [];
   List<Map<String, dynamic>> _companies = [];
 
-  final _statuses = ['pending', 'picked_up', 'sorted', 'assigned', 'out_for_delivery', 'delivered', 'failed', 'cancelled', 'rescheduled', 'returned_to_shipper'];
+  final _statuses = ['pending', 'picked_up', 'sorted', 'assigned', 'out_for_delivery', 'delivered', 'partially_delivered', 'failed', 'cancelled', 'rescheduled', 'returned_to_shipper'];
 
   @override
   void initState() {

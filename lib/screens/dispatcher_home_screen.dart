@@ -153,7 +153,7 @@ class _DispatcherHomeScreenState extends State<DispatcherHomeScreen> {
       quantity, cod_amount, delivery_date, delivery_window_start, delivery_window_end,
       assigned_driver_id, assigned_collection_id, merchant_id, company_id, notes, proof_photo_url,
       delivered_at, out_for_delivery_at, collected_amount, failure_reason, proof_photo_url_2,
-      delivered_lat, delivered_lng, delivery_type, remote_area,
+      delivered_lat, delivered_lng, delivery_type, remote_area, partial_delivery, items_delivered,
       driver:profiles!orders_assigned_driver_id_fkey(full_name),
       merchant:profiles!orders_merchant_id_fkey(full_name),
       company:companies(name)
@@ -163,7 +163,17 @@ class _DispatcherHomeScreenState extends State<DispatcherHomeScreen> {
       query = query.inFilter('order_code', awbFilter);
     }
     if (_filters.statuses.isNotEmpty) {
-      query = query.inFilter('status', _filters.statuses.toList());
+      final st = _filters.statuses.toList();
+      if (st.contains('partially_delivered')) {
+        // 'Partially Delivered' = status delivered + the partial_delivery flag
+        final plain = st.where((s) => s != 'partially_delivered').toList();
+        query = query.or([
+          if (plain.isNotEmpty) 'status.in.(${plain.join(',')})',
+          'and(status.eq.delivered,partial_delivery.eq.true)',
+        ].join(','));
+      } else {
+        query = query.inFilter('status', st);
+      }
     }
     if (_filters.driverIds.isNotEmpty) {
       final wantsUnassigned = _filters.driverIds.contains('__unassigned__');
@@ -334,7 +344,7 @@ class _DispatcherHomeScreenState extends State<DispatcherHomeScreen> {
             row.add(xl.TextCellValue(order['merchant']?['full_name'] ?? ''));
             break;
           case 'status':
-            row.add(xl.TextCellValue(statusRawDisplay(order['status'])));
+            row.add(xl.TextCellValue(orderStatusExport(order)));
             break;
           case 'date':
             row.add(xl.TextCellValue(order['delivery_date'] ?? ''));

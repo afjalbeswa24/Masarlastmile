@@ -88,7 +88,7 @@ class _ExportDialogState extends State<ExportDialog> {
       final orders = await supabase
           .from('orders')
           .select('''
-            order_number, order_code, status, delivery_date,
+            order_number, order_code, status, partial_delivery, delivery_date,
             delivery_window_start, delivery_window_end, quantity, cod_amount,
             collected_amount, failure_reason, out_for_delivery_at, delivered_at,
             consignee_name, full_address, city, phone, notes,
@@ -130,7 +130,7 @@ class _ExportDialogState extends State<ExportDialog> {
               row.add(xl.TextCellValue(order['merchant']?['full_name'] ?? ''));
               break;
             case 'status':
-              row.add(xl.TextCellValue(statusRawDisplay(order['status'])));
+              row.add(xl.TextCellValue(orderStatusExport(order)));
               break;
             case 'date':
               row.add(xl.TextCellValue(order['delivery_date'] ?? ''));

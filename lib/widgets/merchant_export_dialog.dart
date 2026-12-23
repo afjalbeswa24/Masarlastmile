@@ -54,7 +54,7 @@ class _MerchantExportDialogState extends State<MerchantExportDialog> {
       for (final o in orders) {
         sheet.appendRow([
           xl.TextCellValue(o['order_code'] ?? ''),
-          xl.TextCellValue(statusRawDisplay(o['status'])),
+          xl.TextCellValue(orderStatusExport(o)),
           xl.TextCellValue(o['consignee_name'] ?? ''),
           xl.TextCellValue(o['phone'] ?? ''),
           xl.TextCellValue(o['full_address'] ?? ''),

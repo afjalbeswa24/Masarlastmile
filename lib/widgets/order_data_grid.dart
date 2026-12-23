@@ -106,7 +106,7 @@ class _OrderDataGridState extends State<OrderDataGrid> {
       key: 'status', label: 'Status', width: 170, sortable: true,
       sortValue: (o) => (o['status'] ?? '') as String,
       cellBuilder: (ctx, o) {
-        final status = o['status'] ?? 'pending';
+        final status = orderStatusKey(o);
         if (status == 'failed' && widget.onReschedule != null) {
           return Row(
             mainAxisSize: MainAxisSize.min,

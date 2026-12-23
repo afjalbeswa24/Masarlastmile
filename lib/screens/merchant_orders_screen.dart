@@ -80,7 +80,7 @@ class _MerchantOrdersScreenState extends State<MerchantOrdersScreen> {
       id, order_code, order_number, status, consignee_name, phone, full_address, city, district,
       quantity, cod_amount, delivery_date, delivery_window_start, delivery_window_end,
       notes, proof_photo_url, proof_photo_url_2,
-      delivery_type, remote_area, merchant_id,
+      delivery_type, remote_area, merchant_id, partial_delivery, items_delivered,
       merchant:profiles!orders_merchant_id_fkey(full_name),
       company:companies(name)
     ''').eq('merchant_id', merchantId);
@@ -89,7 +89,17 @@ class _MerchantOrdersScreenState extends State<MerchantOrdersScreen> {
       query = query.inFilter('order_code', awbFilter);
     }
     if (_filters.statuses.isNotEmpty) {
-      query = query.inFilter('status', _filters.statuses.toList());
+      final st = _filters.statuses.toList();
+      if (st.contains('partially_delivered')) {
+        // 'Partially Delivered' = status delivered + the partial_delivery flag
+        final plain = st.where((s) => s != 'partially_delivered').toList();
+        query = query.or([
+          if (plain.isNotEmpty) 'status.in.(${plain.join(',')})',
+          'and(status.eq.delivered,partial_delivery.eq.true)',
+        ].join(','));
+      } else {
+        query = query.inFilter('status', st);
+      }
     }
     if (_filters.consigneeSearch.isNotEmpty) {
       query = query.ilike('consignee_name', '%${_filters.consigneeSearch}%');
@@ -221,7 +231,7 @@ class _MerchantOrdersScreenState extends State<MerchantOrdersScreen> {
       for (final key in activeKeys) {
         switch (key) {
           case 'awb': row.add(xl.TextCellValue(order['order_code'] ?? '')); break;
-          case 'status': row.add(xl.TextCellValue(statusRawDisplay(order['status']))); break;
+          case 'status': row.add(xl.TextCellValue(orderStatusExport(order))); break;
           case 'quantity': row.add(xl.TextCellValue('${order['quantity'] ?? ''}')); break;
           case 'cod': row.add(xl.TextCellValue('${order['cod_amount'] ?? ''}')); break;
           case 'consignee': row.add(xl.TextCellValue(order['consignee_name'] ?? '')); break;

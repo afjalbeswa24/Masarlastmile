@@ -20,6 +20,7 @@ class AppColors {
   static const statusCancelled = Color(0xFF4F4F4F);
   static const statusRescheduled = Color(0xFF2D9CDB);
   static const statusReturnedToShipper = Color(0xFF8D6E63);
+  static const statusPartiallyDelivered = Color(0xFFD97706);
 }
 
 Color statusColor(String status) {
@@ -30,6 +31,7 @@ Color statusColor(String status) {
     case 'assigned': return AppColors.statusAssigned;
     case 'out_for_delivery': return AppColors.statusOutForDelivery;
     case 'delivered': return AppColors.statusDelivered;
+    case 'partially_delivered': return AppColors.statusPartiallyDelivered;
     case 'failed': return AppColors.statusFailed;
     case 'cancelled': return AppColors.statusCancelled;
     case 'rescheduled': return AppColors.statusRescheduled;
@@ -47,6 +49,7 @@ String statusLabel(String status) {
     case 'assigned': return 'Assigned';
     case 'out_for_delivery': return 'Out for Delivery';
     case 'delivered': return 'Delivered';
+    case 'partially_delivered': return 'Partially Delivered';
     case 'failed': return 'Failed';
     case 'cancelled': return 'Cancelled';
     case 'rescheduled': return 'Rescheduled';
@@ -59,6 +62,15 @@ String statusLabel(String status) {
 /// migration). Use this wherever a raw status value would otherwise be shown
 /// to people as-is (dropdowns, messages, exports) so they see the new wording.
 String statusRawDisplay(String? status) => status == 'sorted' ? 'hub_arrived' : (status ?? '');
+
+/// A delivered order where the driver marked some items as not delivered.
+/// The database status stays 'delivered' (so reports, COD and the API are unchanged);
+/// the screens show it as 'partially_delivered' using the partial_delivery flag.
+bool isPartiallyDelivered(Map<String, dynamic> o) => o['status'] == 'delivered' && o['partial_delivery'] == true;
+
+String orderStatusKey(Map<String, dynamic> o) => isPartiallyDelivered(o) ? 'partially_delivered' : ((o['status'] ?? 'pending') as String);
+
+String orderStatusExport(Map<String, dynamic> o) => isPartiallyDelivered(o) ? 'partially_delivered' : statusRawDisplay(o['status']);
 
 ThemeData buildAppTheme() {
   return ThemeData(
