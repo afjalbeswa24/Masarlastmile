@@ -6,6 +6,7 @@ import '../widgets/scan_mode_settings_tile.dart';
 import 'warehouse_home_tab.dart';
 import 'warehouse_sort_tab.dart';
 import 'warehouse_package_info_tab.dart';
+import 'back_to_station_screen.dart';
 
 class WarehouseHomeScreen extends StatefulWidget {
   const WarehouseHomeScreen({super.key});
@@ -100,6 +101,21 @@ class _MoreTab extends StatelessWidget {
             subtitle: const Text('Warehouse Staff'),
           ),
           const Divider(),
+          ListTile(
+            leading: const Icon(Icons.move_to_inbox, color: AppColors.navy),
+            title: const Text('Back to station'),
+            subtitle: const Text('Receive cash and returned goods from drivers'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => Navigator.push(
+              context,
+              MaterialPageRoute(
+                builder: (_) => Scaffold(
+                  appBar: AppBar(backgroundColor: AppColors.navy, foregroundColor: Colors.white, title: const Text('Back to station')),
+                  body: const BackToStationScreen(),
+                ),
+              ),
+            ),
+          ),
           const ScanModeSettingsTile(),
           ListTile(
             leading: const Icon(Icons.logout, color: Colors.red),

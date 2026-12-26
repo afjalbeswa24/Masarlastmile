@@ -40,7 +40,7 @@ class _DriverHomeTabState extends State<DriverHomeTab> {
 
     final data = await supabase
         .from('orders')
-        .select()
+        .select('*, merchant:profiles!orders_merchant_id_fkey(full_name)')
         .eq('assigned_driver_id', driverId)
         .or('delivery_date.eq.$today,delivery_date.is.null')
         .order('created_at', ascending: false);

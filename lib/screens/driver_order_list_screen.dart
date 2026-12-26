@@ -31,7 +31,7 @@ class _DriverOrderListScreenState extends State<DriverOrderListScreen> {
     final driverId = supabase.auth.currentUser!.id;
     final data = await supabase
         .from('orders')
-        .select()
+        .select('*, merchant:profiles!orders_merchant_id_fkey(full_name)')
         .eq('assigned_driver_id', driverId)
         .eq('delivery_date', _todayStr())
         .eq('status', widget.statusFilter)

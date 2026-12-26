@@ -27,9 +27,10 @@ import 'package:url_launcher/url_launcher.dart';
 import 'tracking_screen.dart';
 import '../utils/qatar_time.dart';
 import 'reports_screen.dart';
+import 'back_to_station_screen.dart';
 import '../widgets/animated_header.dart';
 
-enum _DispatcherTab { orders, insights, tracking, reports }
+enum _DispatcherTab { orders, insights, tracking, reports, backToStation }
 
 class DispatcherHomeScreen extends StatefulWidget {
   const DispatcherHomeScreen({super.key});
@@ -435,6 +436,8 @@ class _DispatcherHomeScreenState extends State<DispatcherHomeScreen> {
         return const TrackingScreen();
       case _DispatcherTab.reports:
         return const ReportsScreen();
+      case _DispatcherTab.backToStation:
+        return const BackToStationScreen();
       case _DispatcherTab.orders:
         return _buildOrdersBody();
     }
@@ -639,6 +642,8 @@ class _DispatcherHomeScreenState extends State<DispatcherHomeScreen> {
                 _navItem('Tracking', _DispatcherTab.tracking),
                 const SizedBox(width: 20),
                 _navItem('Reports', _DispatcherTab.reports),
+                const SizedBox(width: 20),
+                _navItem('Back to station', _DispatcherTab.backToStation),
                 const Spacer(),
                 if (_isMaster) ...[
                   HoverIconButton(icon: Icons.settings, tooltip: 'Company Settings', onPressed: _openCompanySettingsDialog,

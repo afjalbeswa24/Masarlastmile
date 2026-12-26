@@ -3,6 +3,10 @@ import '../main.dart';
 import '../theme/app_theme.dart';
 import '../utils/qatar_time.dart';
 
+enum _Preset { today, yesterday, last7, custom }
+
+enum _Show { all, collected, notCollected }
+
 class DriverCodScreen extends StatefulWidget {
   const DriverCodScreen({super.key});
 
@@ -11,166 +15,422 @@ class DriverCodScreen extends StatefulWidget {
 }
 
 class _DriverCodScreenState extends State<DriverCodScreen> {
+  static const _months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  static const _days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+
   List<Map<String, dynamic>> _orders = [];
   bool _loading = true;
+  String? _error;
+
+  _Preset _preset = _Preset.today;
+  _Show _show = _Show.all;
+  late DateTime _from;
+  late DateTime _to;
 
   @override
   void initState() {
     super.initState();
+    final t = _today();
+    _from = t;
+    _to = t;
+    _load();
+  }
+
+  // ---- dates (always Qatar time, never the phone's own timezone) ----------
+  DateTime _today() {
+    final n = QatarTime.now();
+    return DateTime(n.year, n.month, n.day);
+  }
+
+  DateTime _addDays(DateTime d, int n) => DateTime(d.year, d.month, d.day + n);
+  String _two(int v) => v.toString().padLeft(2, '0');
+  String _ymd(DateTime d) => '${d.year}-${_two(d.month)}-${_two(d.day)}';
+  String _fmtDate(DateTime d) => '${d.day} ${_months[d.month - 1]} ${d.year}';
+  String _fmtDay(DateTime d) => '${_days[d.weekday - 1]} ${d.day} ${_months[d.month - 1]}';
+
+  String get _rangeLabel => _from == _to ? _fmtDate(_from) : '${_fmtDate(_from)} – ${_fmtDate(_to)}';
+
+  String _money(double v) {
+    final parts = v.toStringAsFixed(2).split('.');
+    final neg = parts[0].startsWith('-');
+    final digits = neg ? parts[0].substring(1) : parts[0];
+    final buf = StringBuffer();
+    for (var i = 0; i < digits.length; i++) {
+      if (i > 0 && (digits.length - i) % 3 == 0) buf.write(',');
+      buf.write(digits[i]);
+    }
+    return '${neg ? '-' : ''}$buf.${parts[1]}';
+  }
+
+  Future<void> _setPreset(_Preset p) async {
+    final today = _today();
+    if (p == _Preset.custom) {
+      final picked = await showDateRangePicker(
+        context: context,
+        firstDate: _addDays(today, -180),
+        lastDate: today,
+        initialDateRange: DateTimeRange(start: _from, end: _to),
+        helpText: 'Select period',
+      );
+      if (picked == null) return;
+      setState(() {
+        _preset = _Preset.custom;
+        _from = DateTime(picked.start.year, picked.start.month, picked.start.day);
+        _to = DateTime(picked.end.year, picked.end.month, picked.end.day);
+      });
+    } else {
+      setState(() {
+        _preset = p;
+        switch (p) {
+          case _Preset.today:
+            _from = today;
+            _to = today;
+            break;
+          case _Preset.yesterday:
+            _from = _addDays(today, -1);
+            _to = _from;
+            break;
+          case _Preset.last7:
+            _from = _addDays(today, -6);
+            _to = today;
+            break;
+          case _Preset.custom:
+            break;
+        }
+      });
+    }
     _load();
   }
 
   Future<void> _load() async {
-    setState(() => _loading = true);
-    final driverId = supabase.auth.currentUser!.id;
-    final today = QatarTime.todayStr();
-
-    final data = await supabase
-        .from('orders')
-        .select('''
-          id, order_code, consignee_name, phone, full_address, status,
-          cod_amount, collected_amount, delivered_at,
-          merchant:profiles!orders_merchant_id_fkey(full_name)
-        ''')
-        .eq('assigned_driver_id', driverId)
-        .eq('delivery_date', today)
-        .gt('cod_amount', 0)
-        .order('delivered_at', ascending: false);
-
     setState(() {
-      _orders = List<Map<String, dynamic>>.from(data);
-      _loading = false;
+      _loading = true;
+      _error = null;
     });
+    try {
+      final driverId = supabase.auth.currentUser!.id;
+      final data = await supabase
+          .from('orders')
+          .select('''
+            id, order_code, consignee_name, full_address, status,
+            cod_amount, collected_amount, delivered_at, delivery_date, partial_delivery,
+            merchant:profiles!orders_merchant_id_fkey(full_name)
+          ''')
+          .eq('assigned_driver_id', driverId)
+          .gte('delivery_date', _ymd(_from))
+          .lte('delivery_date', _ymd(_to))
+          .gt('cod_amount', 0)
+          .order('delivery_date', ascending: false)
+          .order('delivered_at', ascending: false)
+          .limit(1000);
+      setState(() {
+        _orders = List<Map<String, dynamic>>.from(data);
+        _loading = false;
+      });
+    } catch (e) {
+      setState(() {
+        _error = 'Could not load COD orders. Pull down to try again.';
+        _loading = false;
+      });
+    }
   }
+
+  double _cod(Map<String, dynamic> o) => ((o['cod_amount'] ?? 0) as num).toDouble();
+  double _got(Map<String, dynamic> o) => ((o['collected_amount'] ?? o['cod_amount'] ?? 0) as num).toDouble();
+  bool _isDelivered(Map<String, dynamic> o) => o['status'] == 'delivered';
 
   @override
   Widget build(BuildContext context) {
-    final delivered = _orders.where((o) => o['status'] == 'delivered').toList();
-    final pending = _orders.where((o) => o['status'] != 'delivered').toList();
+    final delivered = _orders.where(_isDelivered).toList();
+    final notCollected = _orders.where((o) => !_isDelivered(o)).toList();
 
-    double expectedTotal = 0, collectedTotal = 0;
+    double expected = 0, collected = 0;
     for (final o in delivered) {
-      expectedTotal += (o['cod_amount'] ?? 0).toDouble();
-      collectedTotal += (o['collected_amount'] ?? o['cod_amount'] ?? 0).toDouble();
+      expected += _cod(o);
+      collected += _got(o);
+    }
+    final diff = collected - expected;
+
+    final shown = _orders
+        .where((o) => _show == _Show.all || (_show == _Show.collected ? _isDelivered(o) : !_isDelivered(o)))
+        .toList();
+
+    // Group by delivery day, newest first (the query is already ordered).
+    final groups = <String, List<Map<String, dynamic>>>{};
+    for (final o in shown) {
+      groups.putIfAbsent((o['delivery_date'] ?? '') as String, () => []).add(o);
     }
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text("Today's COD Collection"),
+        title: const Text('My COD'),
         backgroundColor: AppColors.navy,
         foregroundColor: Colors.white,
       ),
-      body: _loading
-          ? const Center(child: CircularProgressIndicator())
-          : RefreshIndicator(
-              onRefresh: _load,
-              child: _orders.isEmpty
-                  ? ListView(
-                      children: const [
-                        Padding(
-                          padding: EdgeInsets.only(top: 80),
-                          child: Center(child: Text('No COD orders for today', style: TextStyle(color: AppColors.textSecondary))),
-                        ),
-                      ],
-                    )
-                  : ListView(
-                      padding: const EdgeInsets.all(12),
-                      children: [
-                        Card(
-                          color: AppColors.purpleLight,
-                          child: Padding(
-                            padding: const EdgeInsets.all(16),
-                            child: Row(
-                              mainAxisAlignment: MainAxisAlignment.spaceAround,
-                              children: [
-                                Column(
-                                  children: [
-                                    const Text('Collected', style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
-                                    Text(collectedTotal.toStringAsFixed(2), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold, color: AppColors.statusDelivered)),
-                                  ],
-                                ),
-                                Container(width: 1, height: 36, color: AppColors.border),
-                                Column(
-                                  children: [
-                                    const Text('Expected (delivered)', style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
-                                    Text(expectedTotal.toStringAsFixed(2), style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
-                                  ],
-                                ),
-                                if (pending.isNotEmpty) ...[
-                                  Container(width: 1, height: 36, color: AppColors.border),
-                                  Column(
-                                    children: [
-                                      const Text('Still pending', style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
-                                      Text('${pending.length} orders', style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold, color: AppColors.statusAssigned)),
-                                    ],
-                                  ),
-                                ],
-                              ],
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        if (delivered.isNotEmpty) ...[
-                          const Padding(
-                            padding: EdgeInsets.only(left: 4, bottom: 6),
-                            child: Text('Delivered — collected', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: AppColors.textSecondary)),
-                          ),
-                          ...delivered.map((o) => _codCard(o, collected: true)),
-                        ],
-                        if (pending.isNotEmpty) ...[
-                          const Padding(
-                            padding: EdgeInsets.only(left: 4, top: 8, bottom: 6),
-                            child: Text('Not yet delivered', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 13, color: AppColors.textSecondary)),
-                          ),
-                          ...pending.map((o) => _codCard(o, collected: false)),
-                        ],
-                      ],
-                    ),
-            ),
+      body: RefreshIndicator(
+        onRefresh: _load,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(12),
+          children: [
+            _presetChips(),
+            const SizedBox(height: 10),
+            _rangeCard(),
+            const SizedBox(height: 12),
+            if (_loading)
+              const Padding(padding: EdgeInsets.only(top: 60), child: Center(child: CircularProgressIndicator()))
+            else if (_error != null)
+              Padding(
+                padding: const EdgeInsets.only(top: 60),
+                child: Center(child: Text(_error!, style: const TextStyle(color: AppColors.statusFailed))),
+              )
+            else if (_orders.isEmpty)
+              const Padding(
+                padding: EdgeInsets.only(top: 60),
+                child: Center(child: Text('No COD orders in this period', style: TextStyle(color: AppColors.textSecondary))),
+              )
+            else ...[
+              _summaryCard(collected, expected, diff, delivered.length, notCollected.length),
+              const SizedBox(height: 12),
+              _showChips(),
+              const SizedBox(height: 8),
+              if (shown.isEmpty)
+                const Padding(
+                  padding: EdgeInsets.only(top: 30),
+                  child: Center(child: Text('Nothing to show here', style: TextStyle(color: AppColors.textSecondary))),
+                ),
+              ...groups.entries.map((e) => _dayCard(e.key, e.value)),
+            ],
+          ],
+        ),
+      ),
     );
   }
 
-  Widget _codCard(Map<String, dynamic> o, {required bool collected}) {
-    final cod = (o['cod_amount'] ?? 0).toDouble();
-    final got = (o['collected_amount'] ?? o['cod_amount'] ?? 0).toDouble();
-    final mismatch = collected && (got - cod).abs() > 0.001;
+  Widget _presetChips() {
+    Widget chip(String label, _Preset p) {
+      final selected = _preset == p;
+      return ChoiceChip(
+        label: Text(label),
+        selected: selected,
+        onSelected: (_) => _setPreset(p),
+        selectedColor: AppColors.navy,
+        labelStyle: TextStyle(color: selected ? Colors.white : null, fontWeight: selected ? FontWeight.w600 : FontWeight.w400),
+        showCheckmark: false,
+      );
+    }
 
+    return Wrap(
+      spacing: 8,
+      runSpacing: 4,
+      children: [
+        chip('Today', _Preset.today),
+        chip('Yesterday', _Preset.yesterday),
+        chip('Last 7 days', _Preset.last7),
+        chip('Custom', _Preset.custom),
+      ],
+    );
+  }
+
+  Widget _rangeCard() {
     return Card(
-      margin: const EdgeInsets.only(bottom: 8),
+      margin: EdgeInsets.zero,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(12),
+        onTap: () => _setPreset(_Preset.custom),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
+          child: Row(
+            children: [
+              const Icon(Icons.date_range, size: 20, color: AppColors.navy),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('Period', style: TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+                    Text(_rangeLabel, style: const TextStyle(fontWeight: FontWeight.w600)),
+                  ],
+                ),
+              ),
+              const Text('Change', style: TextStyle(color: AppColors.navy, fontWeight: FontWeight.w600, fontSize: 13)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _summaryCard(double collected, double expected, double diff, int deliveredCount, int notCollectedCount) {
+    Widget cell(String label, String value, {Color? color}) => Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(label, style: const TextStyle(fontSize: 11, color: Color(0xFF9DB6D8))),
+              const SizedBox(height: 2),
+              Text(value, style: TextStyle(fontWeight: FontWeight.w700, color: color ?? Colors.white)),
+            ],
+          ),
+        );
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(color: const Color(0xFF14305A), borderRadius: BorderRadius.circular(14)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          const Text('Cash collected in this period', style: TextStyle(fontSize: 12, color: Color(0xFF9DB6D8))),
+          const SizedBox(height: 2),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text(_money(collected), style: const TextStyle(fontSize: 30, fontWeight: FontWeight.w700, color: Colors.white)),
+              const SizedBox(width: 6),
+              const Padding(
+                padding: EdgeInsets.only(bottom: 5),
+                child: Text('QAR', style: TextStyle(fontSize: 14, color: Color(0xFF9DB6D8))),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Container(height: 1, color: Colors.white24),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              cell('Expected', _money(expected)),
+              cell('Delivered', '$deliveredCount orders'),
+              cell('Not collected', '$notCollectedCount orders', color: notCollectedCount > 0 ? const Color(0xFFFFC46B) : null),
+            ],
+          ),
+          if (diff.abs() > 0.001) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+              decoration: BoxDecoration(color: Colors.white12, borderRadius: BorderRadius.circular(8)),
+              child: Text(
+                diff > 0 ? 'Collected is ${_money(diff)} more than expected' : 'Collected is ${_money(-diff)} less than expected',
+                style: const TextStyle(fontSize: 12, color: Color(0xFFFFC46B)),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _showChips() {
+    Widget chip(String label, _Show s) {
+      final selected = _show == s;
+      return ChoiceChip(
+        label: Text(label),
+        selected: selected,
+        onSelected: (_) => setState(() => _show = s),
+        selectedColor: AppColors.navy,
+        labelStyle: TextStyle(color: selected ? Colors.white : null, fontWeight: selected ? FontWeight.w600 : FontWeight.w400),
+        showCheckmark: false,
+      );
+    }
+
+    return Wrap(
+      spacing: 8,
+      children: [
+        chip('All', _Show.all),
+        chip('Collected', _Show.collected),
+        chip('Not collected', _Show.notCollected),
+      ],
+    );
+  }
+
+  Widget _dayCard(String dateStr, List<Map<String, dynamic>> list) {
+    final day = DateTime.tryParse(dateStr);
+    double total = 0;
+    for (final o in list) {
+      if (_isDelivered(o)) total += _got(o);
+    }
+    return Card(
+      margin: const EdgeInsets.only(bottom: 10),
       child: Padding(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 4),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
-                Expanded(
-                  child: Text(o['consignee_name'] ?? '', style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 15)),
-                ),
-                Text(
-                  collected ? got.toStringAsFixed(2) : cod.toStringAsFixed(2),
-                  style: TextStyle(
-                    fontWeight: FontWeight.bold, fontSize: 16,
-                    color: !collected ? AppColors.statusAssigned : (mismatch ? AppColors.statusFailed : AppColors.statusDelivered),
-                  ),
-                ),
+                Text(day == null ? 'No date' : _fmtDay(day), style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
+                Text('Day total ${_money(total)}', style: const TextStyle(fontSize: 12, color: AppColors.textSecondary)),
               ],
             ),
             const SizedBox(height: 4),
-            Text('Client: ${o['merchant']?['full_name'] ?? '—'}', style: const TextStyle(fontSize: 12, color: AppColors.textSecondary)),
-            Text(o['full_address'] ?? '', style: const TextStyle(fontSize: 12, color: AppColors.textSecondary), maxLines: 1, overflow: TextOverflow.ellipsis),
-            const SizedBox(height: 4),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(o['order_code'] ?? '', style: const TextStyle(fontSize: 11, color: AppColors.textSecondary)),
-                if (mismatch)
-                  Text('expected ${cod.toStringAsFixed(2)}', style: const TextStyle(fontSize: 11, color: AppColors.statusFailed)),
-              ],
-            ),
+            ...list.map(_orderRow),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _orderRow(Map<String, dynamic> o) {
+    final delivered = _isDelivered(o);
+    final cod = _cod(o);
+    final got = _got(o);
+    final mismatch = delivered && (got - cod).abs() > 0.001;
+    final partial = o['partial_delivery'] == true;
+    final merchant = (o['merchant'] is Map ? (o['merchant'] as Map)['full_name'] : null) ?? '—';
+
+    String? time;
+    if (delivered && o['delivered_at'] != null) {
+      final d = QatarTime.fromIso(o['delivered_at'] as String);
+      time = '${_two(d.hour)}:${_two(d.minute)}';
+    }
+
+    Widget pill(String text, Color bg, Color fg) => Container(
+          margin: const EdgeInsets.only(top: 4, right: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+          decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(12)),
+          child: Text(text, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: fg)),
+        );
+
+    return Container(
+      padding: const EdgeInsets.symmetric(vertical: 10),
+      decoration: const BoxDecoration(border: Border(top: BorderSide(color: AppColors.border))),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('${o['consignee_name'] ?? ''}', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 14)),
+                const SizedBox(height: 1),
+                Text('$merchant · ${o['order_code'] ?? ''}', style: const TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+                Wrap(
+                  children: [
+                    if (delivered) pill(time != null ? 'Collected $time' : 'Collected', const Color(0xFFE8F6EE), const Color(0xFF166534))
+                    else pill('Not collected', const Color(0xFFFDE8D3), const Color(0xFF9A3412)),
+                    if (partial) pill('Partial delivery', const Color(0xFFFEF0D4), const Color(0xFF92400E)),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 10),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text(
+                _money(delivered ? got : cod),
+                style: TextStyle(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 15,
+                  color: !delivered ? AppColors.textSecondary : (mismatch ? AppColors.statusFailed : AppColors.statusDelivered),
+                ),
+              ),
+              if (mismatch)
+                Text('expected ${_money(cod)}', style: const TextStyle(fontSize: 11, color: AppColors.statusFailed)),
+            ],
+          ),
+        ],
       ),
     );
   }
