@@ -8,7 +8,8 @@ enum _Preset { today, yesterday, last7, custom }
 enum _Show { all, collected, notCollected }
 
 class DriverCodScreen extends StatefulWidget {
-  const DriverCodScreen({super.key});
+  final bool embedded;
+  const DriverCodScreen({super.key, this.embedded = false});
 
   @override
   State<DriverCodScreen> createState() => _DriverCodScreenState();
@@ -130,7 +131,7 @@ class _DriverCodScreenState extends State<DriverCodScreen> {
       try {
         final pr = await supabase
             .from('cod_handovers')
-            .select('id, receipt_no, received_by_name, received_at, cash_received, status, lines:cod_handover_orders(items_returned, active)')
+            .select('id, receipt_no, received_by_name, received_at, cash_received, status, lines:cod_handover_orders(items_returned, cod_received, active, order:orders(order_code))')
             .eq('driver_id', driverId)
             .eq('status', 'confirmed')
             .isFilter('driver_confirmed_at', null)
@@ -209,13 +210,7 @@ class _DriverCodScreenState extends State<DriverCodScreen> {
       groups.putIfAbsent((o['delivery_date'] ?? '') as String, () => []).add(o);
     }
 
-    return Scaffold(
-      appBar: AppBar(
-        title: const Text('My COD'),
-        backgroundColor: AppColors.navy,
-        foregroundColor: Colors.white,
-      ),
-      body: RefreshIndicator(
+    final content = RefreshIndicator(
         onRefresh: _load,
         child: ListView(
           physics: const AlwaysScrollableScrollPhysics(),
@@ -252,7 +247,15 @@ class _DriverCodScreenState extends State<DriverCodScreen> {
             ],
           ],
         ),
+      );
+    if (widget.embedded) return content;
+    return Scaffold(
+      appBar: AppBar(
+        title: const Text('My COD'),
+        backgroundColor: AppColors.navy,
+        foregroundColor: Colors.white,
       ),
+      body: content,
     );
   }
 
@@ -403,6 +406,19 @@ class _DriverCodScreenState extends State<DriverCodScreen> {
           Text('Received by ${r['received_by_name'] ?? '—'} · $when', style: const TextStyle(fontSize: 12, color: AppColors.textSecondary)),
           const SizedBox(height: 2),
           Text(parts.join('  ·  '), style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+          ...lines.where((l) => l is Map && l['active'] == true).expand((l) {
+            final m = Map<String, dynamic>.from(l as Map);
+            final code = m['order'] is Map ? (m['order']['order_code'] ?? '') : '';
+            final out = <Widget>[];
+            if (m['cod_received'] != null) {
+              out.add(Text('$code · cash ${_money((m['cod_received'] as num).toDouble())}', style: const TextStyle(fontSize: 12)));
+            }
+            for (final i in ((m['items_returned'] as List?) ?? const [])) {
+              final q = (i['qty'] as num?) ?? 0;
+              out.add(Text('$code · ${q == q.roundToDouble() ? q.toInt() : q} × ${i['name'] ?? i['sku'] ?? ''}', style: const TextStyle(fontSize: 12)));
+            }
+            return out;
+          }),
           const SizedBox(height: 8),
           SizedBox(
             width: double.infinity,
