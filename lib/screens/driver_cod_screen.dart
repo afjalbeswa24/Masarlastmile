@@ -19,6 +19,8 @@ class _DriverCodScreenState extends State<DriverCodScreen> {
   static const _days = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 
   List<Map<String, dynamic>> _orders = [];
+  List<Map<String, dynamic>> _toConfirm = [];
+  String? _confirmingId;
   bool _loading = true;
   String? _error;
 
@@ -114,7 +116,8 @@ class _DriverCodScreenState extends State<DriverCodScreen> {
           .select('''
             id, order_code, consignee_name, full_address, status,
             cod_amount, collected_amount, delivered_at, delivery_date, partial_delivery,
-            merchant:profiles!orders_merchant_id_fkey(full_name)
+            merchant:profiles!orders_merchant_id_fkey(full_name),
+            handed:cod_handover_orders(cod_received, active, handover:cod_handovers(receipt_no, received_by_name, received_at, status))
           ''')
           .eq('assigned_driver_id', driverId)
           .gte('delivery_date', _ymd(_from))
@@ -123,8 +126,23 @@ class _DriverCodScreenState extends State<DriverCodScreen> {
           .order('delivery_date', ascending: false)
           .order('delivered_at', ascending: false)
           .limit(1000);
+      List<Map<String, dynamic>> pending = [];
+      try {
+        final pr = await supabase
+            .from('cod_handovers')
+            .select('id, receipt_no, received_by_name, received_at, cash_received, status, lines:cod_handover_orders(items_returned, active)')
+            .eq('driver_id', driverId)
+            .eq('status', 'confirmed')
+            .isFilter('driver_confirmed_at', null)
+            .order('received_at', ascending: false)
+            .limit(20);
+        pending = List<Map<String, dynamic>>.from(pr);
+      } catch (_) {
+        // The receipts-to-confirm card is optional; the COD list still loads.
+      }
       setState(() {
         _orders = List<Map<String, dynamic>>.from(data);
+        _toConfirm = pending;
         _loading = false;
       });
     } catch (e) {
@@ -139,16 +157,46 @@ class _DriverCodScreenState extends State<DriverCodScreen> {
   double _got(Map<String, dynamic> o) => ((o['collected_amount'] ?? o['cod_amount'] ?? 0) as num).toDouble();
   bool _isDelivered(Map<String, dynamic> o) => o['status'] == 'delivered';
 
+  /// The active cash receipt for this order, or null when the cash is still with the driver.
+  Map<String, dynamic>? _cashReceipt(Map<String, dynamic> o) {
+    final h = o['handed'];
+    if (h is! List) return null;
+    for (final l in h) {
+      if (l is Map && l['active'] == true && l['cod_received'] != null) return Map<String, dynamic>.from(l);
+    }
+    return null;
+  }
+
+  Future<void> _confirmReceipt(Map<String, dynamic> r) async {
+    setState(() => _confirmingId = r['id'] as String);
+    try {
+      await supabase.rpc('fn_handover_driver_confirm', params: {'p_id': r['id']});
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Receipt ${r['receipt_no']} confirmed')));
+      }
+      await _load();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not confirm. Try again.')));
+      }
+    } finally {
+      if (mounted) setState(() => _confirmingId = null);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final delivered = _orders.where(_isDelivered).toList();
     final notCollected = _orders.where((o) => !_isDelivered(o)).toList();
 
-    double expected = 0, collected = 0;
+    double expected = 0, collected = 0, handedOver = 0;
     for (final o in delivered) {
       expected += _cod(o);
       collected += _got(o);
+      final rc = _cashReceipt(o);
+      if (rc != null) handedOver += ((rc['cod_received'] ?? 0) as num).toDouble();
     }
+    final withYou = collected - handedOver;
     final diff = collected - expected;
 
     final shown = _orders
@@ -190,7 +238,8 @@ class _DriverCodScreenState extends State<DriverCodScreen> {
                 child: Center(child: Text('No COD orders in this period', style: TextStyle(color: AppColors.textSecondary))),
               )
             else ...[
-              _summaryCard(collected, expected, diff, delivered.length, notCollected.length),
+              if (_toConfirm.isNotEmpty) ..._toConfirm.map(_confirmCard),
+              _summaryCard(collected, expected, diff, delivered.length, notCollected.length, handedOver, withYou),
               const SizedBox(height: 12),
               _showChips(),
               const SizedBox(height: 8),
@@ -261,7 +310,7 @@ class _DriverCodScreenState extends State<DriverCodScreen> {
     );
   }
 
-  Widget _summaryCard(double collected, double expected, double diff, int deliveredCount, int notCollectedCount) {
+  Widget _summaryCard(double collected, double expected, double diff, int deliveredCount, int notCollectedCount, double handedOver, double withYou) {
     Widget cell(String label, String value, {Color? color}) => Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -302,6 +351,15 @@ class _DriverCodScreenState extends State<DriverCodScreen> {
               cell('Not collected', '$notCollectedCount orders', color: notCollectedCount > 0 ? const Color(0xFFFFC46B) : null),
             ],
           ),
+          const SizedBox(height: 10),
+          Container(height: 1, color: Colors.white24),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              cell('Handed over to station', _money(handedOver)),
+              cell('Still with you', _money(withYou), color: withYou > 0.001 ? const Color(0xFFFFC46B) : null),
+            ],
+          ),
           if (diff.abs() > 0.001) ...[
             const SizedBox(height: 10),
             Container(
@@ -314,6 +372,48 @@ class _DriverCodScreenState extends State<DriverCodScreen> {
               ),
             ),
           ],
+        ],
+      ),
+    );
+  }
+
+  Widget _confirmCard(Map<String, dynamic> r) {
+    final cash = r['cash_received'];
+    final lines = (r['lines'] as List?) ?? const [];
+    final goods = lines.where((l) => l is Map && l['active'] == true && l['items_returned'] != null).length;
+    final d = r['received_at'] is String ? QatarTime.fromIso(r['received_at'] as String) : null;
+    final when = d == null ? '' : '${d.day} ${_months[d.month - 1]} · ${_two(d.hour)}:${_two(d.minute)}';
+    final parts = <String>[];
+    if (cash != null) parts.add('Cash ${_money((cash as num).toDouble())}');
+    if (goods > 0) parts.add('$goods returned ${goods == 1 ? 'order' : 'orders'}');
+    final busy = _confirmingId == r['id'];
+    return Container(
+      margin: const EdgeInsets.only(bottom: 10),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFFF8EA),
+        border: Border.all(color: const Color(0xFFF3D9A4)),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text('Confirm receipt ${r['receipt_no']}', style: const TextStyle(fontWeight: FontWeight.w700)),
+          const SizedBox(height: 2),
+          Text('Received by ${r['received_by_name'] ?? '—'} · $when', style: const TextStyle(fontSize: 12, color: AppColors.textSecondary)),
+          const SizedBox(height: 2),
+          Text(parts.join('  ·  '), style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: AppColors.navy),
+              onPressed: busy ? null : () => _confirmReceipt(r),
+              child: busy
+                  ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white))
+                  : const Text('Yes, I handed this over'),
+            ),
+          ),
         ],
       ),
     );
@@ -409,6 +509,10 @@ class _DriverCodScreenState extends State<DriverCodScreen> {
                     if (delivered) pill(time != null ? 'Collected $time' : 'Collected', const Color(0xFFE8F6EE), const Color(0xFF166534))
                     else pill('Not collected', const Color(0xFFFDE8D3), const Color(0xFF9A3412)),
                     if (partial) pill('Partial delivery', const Color(0xFFFEF0D4), const Color(0xFF92400E)),
+                    if (delivered)
+                      (_cashReceipt(o) != null
+                          ? pill('Handed over', const Color(0xFFEAF2FC), AppColors.navy)
+                          : pill('With you', const Color(0xFFFEF0D4), const Color(0xFF92400E))),
                   ],
                 ),
               ],
